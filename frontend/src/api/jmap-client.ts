@@ -8,9 +8,10 @@ import type {
   VacationResponseUpdate,
 } from './generated/schemas/jmap';
 import { htmlToText } from '../html.ts';
-import type { MailboxRole, SendEmailRequest } from '../types.ts';
-import { authenticatedFetch, getSessionIdentity } from './auth-fetch.ts';
+import type { MailboxRole, SendEmailRequest, EmailAttachment } from '../types.ts';
+import { authenticatedFetch, getSessionIdentity, getToken } from './auth-fetch.ts';
 import { recordEmailCheck } from './email-checks.ts';
+import { uploadBinary } from '../api/generated/jmap.ts';
 
 const SESSION_URL = '/.well-known/jmap';
 export const MASQUERADE_AS_KEY = 'masquerade_as';
@@ -81,7 +82,7 @@ async function fetchJmapSession(): Promise<Session> {
   return response.json();
 }
 
-async function getJmapSession(): Promise<Session> {
+export async function getJmapSession(): Promise<Session> {
   const identity = getSessionIdentity();
   const cacheKey = identity || 'anonymous';
   let promise = sessionCache.get(cacheKey);
@@ -121,7 +122,7 @@ async function accountIDForEmail(email: string): Promise<string> {
 // An administrator masquerading as another user targets that account for every
 // method call, regardless of the Session's personal primary account. The UI
 // stores the masquerade target's email, so convert it to the opaque JMAP id.
-async function resolveAccountId(session: Session): Promise<string> {
+export async function resolveAccountId(session: Session): Promise<string> {
   const masqueradeAs = window.localStorage.getItem(MASQUERADE_AS_KEY);
   if (masqueradeAs) return accountIDForEmail(masqueradeAs);
   return getAccountId(session);
@@ -179,6 +180,7 @@ async function discoverMailboxId(role: MailboxRole): Promise<string> {
     if (!id) {
       throw new Error(`No ${role} mailbox is available`);
     }
+    console.log('[jmap] discoverMailboxId', role, '->', id);
     return id;
   })().catch((error) => {
     mailboxIdCache.delete(cacheKey);
@@ -214,6 +216,8 @@ async function jmapRequest(
     throw new Error('JMAP request failed');
   }
   const data = (await response.json()) as JmapResponse;
+  console.log('[jmap] request', JSON.stringify(request));
+  console.log('[jmap] response', JSON.stringify(data));
   return parseJmapResponse(data);
 }
 
@@ -233,6 +237,8 @@ export interface Email {
   references?: string[];
   /** Reply-To addresses; replies go here when present, otherwise to From. */
   replyTo?: string[];
+  /** Attachments referenced by the email, keyed by blobId. */
+  attachments?: EmailAttachment[];
 }
 
 function convertJmapEmail(jmapEmail: Record<string, unknown>): Email {
@@ -256,6 +262,13 @@ function convertJmapEmail(jmapEmail: Record<string, unknown>): Email {
       replyToArray && replyToArray.length > 0
         ? replyToArray.map((address) => address.email)
         : undefined,
+    attachments: (jmapEmail.attachments as Array<{ blobId?: string; name?: string; type?: string; size?: number }> | undefined)
+      ?.map((a) => ({
+        blobId: a.blobId || '',
+        name: a.name || '',
+        type: a.type || '',
+        size: a.size ?? 0,
+      })),
   };
 }
 
@@ -275,6 +288,7 @@ export async function getEmails(role: MailboxRole = 'inbox'): Promise<Email[]> {
   // Any check of a mailbox, wherever it comes from, restarts the update timer.
   recordEmailCheck();
   const mailboxId = await discoverMailboxId(role);
+  console.log('[jmap] getEmails', role, 'mailboxId=', mailboxId);
   const methodId = 'query1';
   const responses = await jmapRequest(['urn:ietf:params:jmap:mail'], [
     {
@@ -315,7 +329,9 @@ export async function getEmails(role: MailboxRole = 'inbox'): Promise<Email[]> {
     return [];
   }
 
-  return list.map(convertJmapEmail);
+  const emails = list.map(convertJmapEmail);
+  console.log('[jmap] getEmails', role, '->', emails.length, 'emails');
+  return emails;
 }
 
 export async function getEmail(id: string): Promise<Email> {
@@ -340,6 +356,8 @@ export async function getEmail(id: string): Promise<Email> {
           'textBody',
           'htmlBody',
           'bodyValues',
+          'attachments',
+          'bodyStructure',
         ],
         fetchTextBodyValues: true,
         fetchHTMLBodyValues: true,
@@ -606,12 +624,36 @@ export async function sendEmail(data: SendEmailRequest): Promise<{ success: bool
   const cc = parseAddressList(data.cc || '');
   const bcc = parseAddressList(data.bcc || '');
 
-  // Mailbox ids and the sending identity are discovered through JMAP, never
-  // hardcoded. Both are safe to resolve in parallel.
+  // The account for blob uploads and the mailbox/identity ids are discovered
+  // through JMAP, never hardcoded.
+  const session = await getJmapSession();
+  const accountId = await resolveAccountId(session);
   const [draftsId, identityId] = await Promise.all([
     discoverMailboxId('drafts'),
     discoverIdentityId(),
   ]);
+
+  // Upload each attachment as a JMAP blob, keeping the server-assigned blobId.
+  const token = getToken();
+  const attachments: Array<{ blobId: string; name: string; type: string; size: number }> = [];
+  for (const file of data.attachments || []) {
+    const res = await uploadBinary(accountId, file, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(file.type ? { 'Content-Type': file.type } : {}),
+      },
+    });
+    if (res.status !== 200 || !res.data) {
+      return { success: false, message: 'Failed to upload attachment' };
+    }
+    const uploaded = res.data as { blobId: string };
+    attachments.push({
+      blobId: uploaded.blobId,
+      name: file.name,
+      type: file.type,
+      size: file.size,
+    });
+  }
 
   // The server derives the From address from the selected Identity, so no
   // From is supplied here.
@@ -627,6 +669,14 @@ export async function sendEmail(data: SendEmailRequest): Promise<{ success: bool
       text1: { value: plainText, isEncodingProblem: false, isTruncated: false },
     },
   };
+
+  if (attachments.length > 0) {
+    createArgs.attachments = attachments.map((a) => ({
+      blobId: a.blobId,
+      type: a.type,
+      name: a.name,
+    }));
+  }
 
   if (cc.length > 0) {
     createArgs.cc = cc.map((email) => ({ email, name: '' }));

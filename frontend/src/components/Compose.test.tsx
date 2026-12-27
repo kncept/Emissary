@@ -372,3 +372,90 @@ describe('Compose body format', () => {
     expect(container.textContent).toContain('Please enter a message body');
   });
 });
+
+describe('Compose attachments', () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <MemoryRouter>
+          <Compose currentUser="me@example.com" />
+        </MemoryRouter>,
+      );
+    });
+  });
+
+  afterEach(() => {
+    act(() => root!.unmount());
+    container.remove();
+    vi.clearAllMocks();
+  });
+
+  function selectFiles(files: File[]) {
+    const input = container.querySelector('#attachments') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    act(() => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  it('renders a file input and lists selected attachments with a remove button', () => {
+    const input = container.querySelector('#attachments') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(input.multiple).toBe(true);
+
+    const files = [new File(['hello'], 'hello.txt', { type: 'text/plain' })];
+    selectFiles(files);
+
+    expect(container.textContent).toContain('hello.txt');
+    expect(buttonByText(container, 'Remove')).not.toBeNull();
+  });
+
+  it('removes a selected attachment', () => {
+    const files = [new File(['hello'], 'hello.txt', { type: 'text/plain' })];
+    selectFiles(files);
+    expect(container.textContent).toContain('hello.txt');
+
+    click(buttonByText(container, 'Remove'));
+    expect(container.textContent).not.toContain('hello.txt');
+  });
+
+  it('sends selected files as attachments to sendEmail', async () => {
+    const files = [new File(['hello'], 'hello.txt', { type: 'text/plain' })];
+    selectFiles(files);
+
+    click(buttonByText(container, 'Plain text'));
+    inputValue('to', 'someone@example.com');
+    act(() => {
+      const body = container.querySelector('textarea#body') as HTMLTextAreaElement;
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(body, 'hello body');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+      body.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    inputValue('subject', 'With attachment');
+
+    act(() => {
+      container.querySelector('form')!.requestSubmit();
+    });
+    await flush();
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'someone@example.com',
+        subject: 'With attachment',
+        attachments: files,
+      }),
+    );
+  });
+});
