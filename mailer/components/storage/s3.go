@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,6 +36,13 @@ type S3Storage struct {
 	client S3API
 	bucket string
 	prefix string
+
+	// resolveCache maps an opaque email ID (accountID:id) to its resolved
+	// physical S3 object key. Populated lazily on first GetEmail so repeated
+	// fetches of the same message (for example Email/get following Email/query)
+	// do not re-scan every mailbox directory with sequential HeadObject calls.
+	resolveCache map[string]string
+	resolveMu    sync.RWMutex
 }
 
 // RootObject is one object directly under the bucket root. The support API
@@ -53,9 +61,43 @@ func NewS3Storage(bucket string) (*S3Storage, error) {
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 	return &S3Storage{
-		client: s3.NewFromConfig(cfg),
-		bucket: bucket,
+		client:       s3.NewFromConfig(cfg),
+		bucket:       bucket,
+		resolveCache: make(map[string]string),
 	}, nil
+}
+
+// resolveCacheGet reads the email-key cache, returning false if the cache has
+// not been initialized (for example when S3Storage is constructed directly in
+// tests rather than via NewS3Storage).
+func (s *S3Storage) resolveCacheGet(key string) (string, bool) {
+	s.resolveMu.RLock()
+	defer s.resolveMu.RUnlock()
+	if s.resolveCache == nil {
+		return "", false
+	}
+	v, ok := s.resolveCache[key]
+	return v, ok
+}
+
+// resolveCachePut writes to the email-key cache, initializing it on first use.
+func (s *S3Storage) resolveCachePut(key, value string) {
+	s.resolveMu.Lock()
+	defer s.resolveMu.Unlock()
+	if s.resolveCache == nil {
+		s.resolveCache = make(map[string]string)
+	}
+	s.resolveCache[key] = value
+}
+
+// resolveCacheDelete removes an entry from the email-key cache.
+func (s *S3Storage) resolveCacheDelete(key string) {
+	s.resolveMu.Lock()
+	defer s.resolveMu.Unlock()
+	if s.resolveCache == nil {
+		return
+	}
+	delete(s.resolveCache, key)
 }
 
 // BucketName returns the configured bucket name.
@@ -472,6 +514,14 @@ func (s *S3Storage) ListEmails(ctx context.Context, accountID, mailboxID string)
 				continue
 			}
 			emails = append(emails, message)
+
+			// Cache the physical key for this opaque ID so that a subsequent
+			// GetEmail (e.g. Email/get after Email/query) resolves without
+			// scanning every mailbox directory with sequential HeadObject
+			// calls. The cache is keyed by accountID:id so multiple users
+			// (separate Lambda invocations) never collide, and within a
+			// single invocation it avoids redundant S3 calls.
+			s.resolveCachePut(accountID+":"+message.Ref.ID, *obj.Key)
 		}
 	}
 	SortListedEmails(emails)
@@ -517,6 +567,14 @@ func (s *S3Storage) getEmailByKey(ctx context.Context, key string) (*email.Liste
 }
 
 func (s *S3Storage) resolveEmailKey(ctx context.Context, accountID, id string) (string, error) {
+	cacheKey := accountID + ":" + id
+
+	// Fast path: return a previously resolved physical key without any S3 calls.
+	if cached, ok := s.resolveCacheGet(cacheKey); ok {
+		slog.Debug("S3: resolveEmailKey cache hit", "accountID", accountID, "id", id, "key", cached)
+		return cached, nil
+	}
+
 	candidates, err := emailIDCandidates(accountID, id, s.objectKey, nil)
 	if err != nil {
 		return "", err
@@ -526,6 +584,8 @@ func (s *S3Storage) resolveEmailKey(ctx context.Context, accountID, id string) (
 		matched, err := s.probeEmailKeys(ctx, candidates.Keys)
 		if err != nil {
 			slog.Debug("S3: resolveEmailKey direct probe failed", "accountID", accountID, "id", id, "err", err)
+		} else {
+			s.resolveCachePut(cacheKey, matched)
 		}
 		return matched, err
 	}
@@ -545,7 +605,11 @@ func (s *S3Storage) resolveEmailKey(ctx context.Context, accountID, id string) (
 		return "", err
 	}
 	slog.Debug("S3: resolveEmailKey probe candidates", "accountID", accountID, "id", id, "keys", candidates.Keys)
-	return s.probeEmailKeys(ctx, candidates.Keys)
+	matched, err := s.probeEmailKeys(ctx, candidates.Keys)
+	if err == nil {
+		s.resolveCachePut(cacheKey, matched)
+	}
+	return matched, err
 }
 
 // probeEmailKeys checks each candidate in order. A genuine backend error
@@ -656,7 +720,13 @@ func (s *S3Storage) AddEmail(ctx context.Context, accountID, mailboxID string, m
 		return "", fmt.Errorf("failed to add email %q: %w", key, err)
 	}
 
-	return email.NormalizeEmailID(token)
+	normalizedID, err := email.NormalizeEmailID(token)
+	if err != nil {
+		return "", fmt.Errorf("failed to normalize email id %q: %w", token, err)
+	}
+	s.resolveCachePut(accountID+":"+normalizedID, key)
+
+	return normalizedID, nil
 }
 
 func (s *S3Storage) MoveEmail(ctx context.Context, accountID, id, destMailboxID string) (*email.ListedEmail, error) {
@@ -695,15 +765,26 @@ func (s *S3Storage) MoveEmail(ctx context.Context, accountID, id, destMailboxID 
 	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(srcKey)}); err != nil {
 		return nil, fmt.Errorf("failed to delete source after move %q: %w", srcKey, err)
 	}
-	return s.getEmailByKey(ctx, destKey)
+	result, err := s.getEmailByKey(ctx, destKey)
+	if err != nil {
+		return nil, err
+	}
+	if result != nil {
+		s.resolveCachePut(accountID+":"+id, destKey)
+	}
+	return result, nil
 }
 
 // DeleteEmail implements the Storage interface.
 func (s *S3Storage) DeleteEmail(ctx context.Context, accountID, id string) error {
 	key, err := s.resolveEmailKey(ctx, accountID, id)
 	if err != nil {
+		// Invalidate any stale cache entry even if resolution failed.
+		s.resolveCacheDelete(accountID + ":" + id)
 		return err
 	}
+	s.resolveCacheDelete(accountID + ":" + id)
+
 	_, err = s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
 		if isObjectNotFound(err) {
