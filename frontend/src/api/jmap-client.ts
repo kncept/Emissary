@@ -180,9 +180,7 @@ async function discoverMailboxId(role: MailboxRole): Promise<string> {
     if (!id) {
       throw new Error(`No ${role} mailbox is available`);
     }
-    if (import.meta.env.DEV) {
-      console.log('[jmap] discoverMailboxId', role, '->', id);
-    }
+    console.log('[jmap] discoverMailboxId', role, '->', id);
     return id;
   })().catch((error) => {
     mailboxIdCache.delete(cacheKey);
@@ -218,10 +216,8 @@ async function jmapRequest(
     throw new Error('JMAP request failed');
   }
   const data = (await response.json()) as JmapResponse;
-  if (import.meta.env.DEV) {
-    console.log('[jmap] request', JSON.stringify(request));
-    console.log('[jmap] response', JSON.stringify(data));
-  }
+  console.log('[jmap] request', JSON.stringify(request));
+  console.log('[jmap] response', JSON.stringify(data));
   return parseJmapResponse(data);
 }
 
@@ -292,6 +288,7 @@ export async function getEmails(role: MailboxRole = 'inbox'): Promise<Email[]> {
   // Any check of a mailbox, wherever it comes from, restarts the update timer.
   recordEmailCheck();
   const mailboxId = await discoverMailboxId(role);
+  console.log('[jmap] getEmails', role, 'mailboxId=', mailboxId);
   const methodId = 'query1';
   const responses = await jmapRequest(['urn:ietf:params:jmap:mail'], [
     {
@@ -333,9 +330,7 @@ export async function getEmails(role: MailboxRole = 'inbox'): Promise<Email[]> {
   }
 
   const emails = list.map(convertJmapEmail);
-  if (import.meta.env.DEV) {
-    console.log('[jmap] getEmails', role, '->', emails.length, 'emails');
-  }
+  console.log('[jmap] getEmails', role, '->', emails.length, 'emails');
   return emails;
 }
 

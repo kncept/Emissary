@@ -122,7 +122,10 @@ export default function EmailList({ role = 'inbox' }: { role?: MailboxRole }) {
     } catch {
       // A failed background check keeps the current folder visible; it will be
       // retried on the next timer. Initial/full refreshes show the error.
-      if (!background) setError('Failed to load emails');
+      if (!background) {
+        setError('Failed to load emails');
+        console.error('[EmailList] loadEmails failed for role', role);
+      }
     } finally {
       if (!background) setLoading(false);
     }
@@ -278,6 +281,7 @@ export default function EmailList({ role = 'inbox' }: { role?: MailboxRole }) {
 
   const selectedCount = selectedIds.size;
   const bulkLabel = role === 'trash' ? 'Delete permanently' : 'Move to trash';
+  console.log('[EmailList] render', role, 'emails=', emails.length, 'loading=', loading, 'error=', !!error);
 
   // Only show a full-page spinner when there is nothing to display. During a
   // refresh of an already-loaded inbox, keep the current emails visible and
