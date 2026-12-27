@@ -523,8 +523,14 @@ func (s *S3Storage) resolveEmailKey(ctx context.Context, accountID, id string) (
 	}
 	// A full delivered key needs no mailbox scan.
 	if len(candidates.Keys) > 0 {
-		return s.probeEmailKeys(ctx, candidates.Keys)
+		matched, err := s.probeEmailKeys(ctx, candidates.Keys)
+		if err != nil {
+			slog.Debug("S3: resolveEmailKey direct probe failed", "accountID", accountID, "id", id, "err", err)
+		}
+		return matched, err
 	}
+
+	slog.Debug("S3: resolveEmailKey scanning mailboxes", "accountID", accountID, "id", id, "candidates", candidates.Tokens)
 
 	mailboxes, err := s.ListMailboxes(ctx, candidates.AccountID)
 	if err != nil {
@@ -538,6 +544,7 @@ func (s *S3Storage) resolveEmailKey(ctx context.Context, accountID, id string) (
 	if err != nil {
 		return "", err
 	}
+	slog.Debug("S3: resolveEmailKey probe candidates", "accountID", accountID, "id", id, "keys", candidates.Keys)
 	return s.probeEmailKeys(ctx, candidates.Keys)
 }
 
@@ -563,13 +570,16 @@ func (s *S3Storage) probeEmailKeys(ctx context.Context, keys []string) (string, 
 func (s *S3Storage) GetEmail(ctx context.Context, accountID, id string) (*email.ListedEmail, error) {
 	key, err := s.resolveEmailKey(ctx, accountID, id)
 	if err != nil {
+		slog.Debug("S3: GetEmail resolve failed", "accountID", accountID, "id", id, "err", err)
 		return nil, err
 	}
 	msg, err := s.getEmailByKey(ctx, key)
 	if err != nil {
 		if isObjectNotFound(err) {
+			slog.Debug("S3: GetEmail not found", "accountID", accountID, "id", id, "key", key)
 			return nil, ErrNotFound
 		}
+		slog.Debug("S3: GetEmail read failed", "accountID", accountID, "id", id, "key", key, "err", err)
 		return nil, err
 	}
 	return msg, nil

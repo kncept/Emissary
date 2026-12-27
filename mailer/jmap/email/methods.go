@@ -95,6 +95,7 @@ func (h *Handler) EmailGet(ctx context.Context, accountID string, args json.RawM
 				}
 				found = append(found, email)
 			}
+			slog.Debug("JMAP: Email/get LoadIDs", "accountID", accountID, "requested", len(ids), "found", len(found), "notFound", len(notFound))
 			return found, notFound, nil
 		},
 		ID:    func(email *mailemail.ListedEmail) string { return email.Ref.ID },
@@ -644,6 +645,7 @@ func (h *Handler) queryEmailIDs(ctx context.Context, accountID string, filter *E
 	for i, e := range filtered {
 		ids[i] = e.Ref.ID
 	}
+	slog.Debug("JMAP: queryEmailIDs", "accountID", accountID, "mailboxID", mailboxID, "found", len(ids))
 	return ids, nil
 }
 

@@ -109,6 +109,9 @@ export default function EmailList({ role = 'inbox' }: { role?: MailboxRole }) {
       const data = await getEmails(role);
       setEmails(data);
       setCachedEmails(data, role);
+      if (import.meta.env.DEV) {
+        console.log('[EmailList] loaded', role, '->', data.length, 'emails');
+      }
       // Keep only selections that are still visible after a refresh.
       setSelectedIds((current) => {
         const visibleIds = new Set(data.map((email) => email.id));
