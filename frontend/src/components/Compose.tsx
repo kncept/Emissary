@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { getEmail, sendEmail, MASQUERADE_AS_KEY, parseAddressList } from '../api.ts';
+import { downloadBinary } from '../api/generated/jmap.ts';
+import { getJmapSession, resolveAccountId } from '../api/jmap-client.ts';
+import { getToken } from '../api/auth-fetch.ts';
 import { htmlToText, isHtmlEmpty } from '../html.ts';
-import type { Email, EmailBodyFormat } from '../types.ts';
+import type { Email, EmailAttachment, EmailBodyFormat } from '../types.ts';
 import EmailBodyEditor from './EmailBodyEditor.tsx';
 
 interface ComposeProps {
@@ -59,6 +62,25 @@ function formatSize(bytes: number): string {
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+}
+
+// Downloads an attachment blob from the JMAP download route and converts it
+// to a File so it can be re-attached when forwarding. Attaches the current
+// access token so the authenticated download route is authorised.
+async function downloadAttachmentFile(accountId: string, attachment: EmailAttachment): Promise<File> {
+  const token = getToken();
+  const res = await downloadBinary(
+    accountId,
+    attachment.blobId,
+    attachment.name,
+    { type: attachment.type },
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  );
+  if (res.status !== 200 || !res.data) {
+    throw new Error(`Failed to download attachment ${attachment.name}`);
+  }
+  const blob = res.data as Blob;
+  return new File([blob], attachment.name, { type: attachment.type });
 }
 
 // Both replies and forwards set In-Reply-To to the original's Message-ID and
@@ -141,6 +163,29 @@ export default function Compose({ mode, currentUser }: ComposeProps) {
         if (mode === 'forward') {
           // A forward starts with no recipients; the user adds them.
           setSubject(prefixedSubject('FWD:', original.subject));
+          // Automatically reattach any attachments from the original email.
+          const attachmentsToForward = original.attachments ?? [];
+          if (attachmentsToForward.length > 0) {
+            (async () => {
+              try {
+                const session = await getJmapSession();
+                const accountId = await resolveAccountId(session);
+                const files: File[] = [];
+                for (const attachment of attachmentsToForward) {
+                  try {
+                    const file = await downloadAttachmentFile(accountId, attachment);
+                    files.push(file);
+                  } catch {
+                    // Continue with other attachments even if one fails.
+                  }
+                }
+                if (active) setAttachments(files);
+              } catch {
+                // Session/account resolution failure: attachments are not
+                // reattached; the user can still attach files manually.
+              }
+            })();
+          }
         } else {
           setTo(original.replyTo?.[0] || original.from || '');
           setSubject(prefixedSubject('RE:', original.subject));
