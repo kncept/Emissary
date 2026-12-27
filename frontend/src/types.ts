@@ -64,4 +64,6 @@ export interface SendEmailRequest {
   inReplyTo?: string[];
   /** Message-IDs carried as the References header, oldest first. */
   references?: string[];
+  /** Files to attach to the outgoing message, uploaded as JMAP blobs. */
+  attachments?: File[];
 }

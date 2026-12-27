@@ -9,8 +9,9 @@ import type {
 } from './generated/schemas/jmap';
 import { htmlToText } from '../html.ts';
 import type { MailboxRole, SendEmailRequest, EmailAttachment } from '../types.ts';
-import { authenticatedFetch, getSessionIdentity } from './auth-fetch.ts';
+import { authenticatedFetch, getSessionIdentity, getToken } from './auth-fetch.ts';
 import { recordEmailCheck } from './email-checks.ts';
+import { uploadBinary } from '../api/generated/jmap.ts';
 
 const SESSION_URL = '/.well-known/jmap';
 export const MASQUERADE_AS_KEY = 'masquerade_as';
@@ -617,12 +618,36 @@ export async function sendEmail(data: SendEmailRequest): Promise<{ success: bool
   const cc = parseAddressList(data.cc || '');
   const bcc = parseAddressList(data.bcc || '');
 
-  // Mailbox ids and the sending identity are discovered through JMAP, never
-  // hardcoded. Both are safe to resolve in parallel.
+  // The account for blob uploads and the mailbox/identity ids are discovered
+  // through JMAP, never hardcoded.
+  const session = await getJmapSession();
+  const accountId = await resolveAccountId(session);
   const [draftsId, identityId] = await Promise.all([
     discoverMailboxId('drafts'),
     discoverIdentityId(),
   ]);
+
+  // Upload each attachment as a JMAP blob, keeping the server-assigned blobId.
+  const token = getToken();
+  const attachments: Array<{ blobId: string; name: string; type: string; size: number }> = [];
+  for (const file of data.attachments || []) {
+    const res = await uploadBinary(accountId, file, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(file.type ? { 'Content-Type': file.type } : {}),
+      },
+    });
+    if (res.status !== 200 || !res.data) {
+      return { success: false, message: 'Failed to upload attachment' };
+    }
+    const uploaded = res.data as { blobId: string };
+    attachments.push({
+      blobId: uploaded.blobId,
+      name: file.name,
+      type: file.type,
+      size: file.size,
+    });
+  }
 
   // The server derives the From address from the selected Identity, so no
   // From is supplied here.
@@ -638,6 +663,14 @@ export async function sendEmail(data: SendEmailRequest): Promise<{ success: bool
       text1: { value: plainText, isEncodingProblem: false, isTruncated: false },
     },
   };
+
+  if (attachments.length > 0) {
+    createArgs.attachments = attachments.map((a) => ({
+      blobId: a.blobId,
+      type: a.type,
+      name: a.name,
+    }));
+  }
 
   if (cc.length > 0) {
     createArgs.cc = cc.map((email) => ({ email, name: '' }));

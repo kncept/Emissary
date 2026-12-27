@@ -53,6 +53,14 @@ function prefixedSubject(prefix: string, subject: string): string {
   return `${prefix} ${base}`;
 }
 
+function formatSize(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+}
+
 // Both replies and forwards set In-Reply-To to the original's Message-ID and
 // References to the original's references with its Message-ID appended
 // (duplicates removed, order preserved).
@@ -111,6 +119,7 @@ export default function Compose({ mode, currentUser }: ComposeProps) {
   const [inReplyTo, setInReplyTo] = useState<string[]>([]);
   const [references, setReferences] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
@@ -171,9 +180,11 @@ export default function Compose({ mode, currentUser }: ComposeProps) {
         format,
         inReplyTo,
         references,
+        attachments,
       });
       if (result.success) {
         setSuccess(true);
+        setAttachments([]);
         setTimeout(() => navigate('/'), 1500);
       } else {
         setError(result.message || 'Failed to send email');
@@ -182,6 +193,17 @@ export default function Compose({ mode, currentUser }: ComposeProps) {
       setError(err instanceof Error ? err.message : 'Failed to send email');
     }
     setSending(false);
+  };
+
+  const handleAttachmentChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    setAttachments((prev) => [...prev, ...files]);
+    // Reset the input so the same file can be selected again later.
+    e.target.value = '';
+  };
+
+  const handleRemoveAttachment = (index: number) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
   const title = mode === 'reply' ? 'Reply' : mode === 'forward' ? 'Forward' : 'Compose';
@@ -278,6 +300,33 @@ export default function Compose({ mode, currentUser }: ComposeProps) {
             onHtmlBodyChange={setHtmlBody}
             disabled={sending}
           />
+          <div className="form-group">
+            <label htmlFor="attachments">Attachments</label>
+            <input
+              id="attachments"
+              type="file"
+              multiple
+              onChange={handleAttachmentChange}
+              disabled={sending}
+            />
+            {attachments.length > 0 && (
+              <div className="compose-attachments">
+                {attachments.map((file, index) => (
+                  <div key={index} className="compose-attachment-row">
+                    <span>{file.name}</span>
+                    <span className="compose-attachment-size">{formatSize(file.size)}</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => handleRemoveAttachment(index)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="compose-actions">
             <button type="submit" className="btn btn-primary" disabled={sending}>
               {sending ? 'Sending...' : 'Send'}
