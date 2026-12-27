@@ -3,6 +3,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { getEmail, getRawEmail, markRead } from '../api.ts';
+import { downloadBinary } from '../api/generated/jmap.ts';
+import { getJmapSession, resolveAccountId } from '../api/jmap-client.ts';
+import { getToken } from '../api/auth-fetch.ts';
 import { requestEmailRefresh } from '../api/email-checks.ts';
 import type { MailboxRole } from '../types.ts';
 import EmailView from './EmailView.tsx';
@@ -29,6 +32,23 @@ vi.mock('../api.ts', () => ({
 
 vi.mock('../api/email-checks.ts', () => ({
   requestEmailRefresh: vi.fn(),
+}));
+
+vi.mock('../api/generated/jmap.ts', () => ({
+  downloadBinary: vi.fn(async () => ({
+    status: 200,
+    data: new Blob(['attachment bytes']),
+    headers: new Headers(),
+  })),
+}));
+
+vi.mock('../api/jmap-client.ts', () => ({
+  getJmapSession: vi.fn(async () => ({ primaryAccountId: 'alice' } as never)),
+  resolveAccountId: vi.fn(async () => 'alice'),
+}));
+
+vi.mock('../api/auth-fetch.ts', () => ({
+  getToken: vi.fn(() => 'access-token'),
 }));
 
 function click(element: Element) {
@@ -198,6 +218,104 @@ describe('EmailView raw MIME actions', () => {
     await settle();
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Failed to load raw email MIME');
+  });
+});
+
+describe('EmailView attachment download', () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+  let createObjectURL: ReturnType<typeof vi.fn>;
+  let anchorClick: ReturnType<typeof vi.spyOn>;
+
+  const mount = () => {
+    act(() => {
+      root!.render(
+        <MemoryRouter initialEntries={[`/email/${encodeURIComponent(emailID)}`]}>
+          <Routes>
+            <Route path="/email/:id" element={<EmailView />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    });
+  };
+
+  const settle = async () => {
+    await act(async () => {});
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getEmail).mockResolvedValue({
+      id: emailID,
+      from: 'alice@example.com',
+      to: 'bob@example.com',
+      subject: 'Hello',
+      body: 'Body',
+      timestamp: '2026-11-11T00:00:00Z',
+      read: false,
+      flagged: false,
+      attachments: [
+        { blobId: 'blob-1', name: 'report.pdf', type: 'application/pdf', size: 1234 },
+      ],
+    });
+    createObjectURL = vi.fn(() => 'blob:attachment');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    mount();
+  });
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+    container.remove();
+    anchorClick.mockRestore();
+    Reflect.deleteProperty(URL, 'createObjectURL');
+    Reflect.deleteProperty(URL, 'revokeObjectURL');
+  });
+
+  it('renders one download button per attachment', async () => {
+    await settle();
+
+    expect(container.textContent).toContain('report.pdf');
+    expect(container.textContent).toContain('application/pdf');
+
+    // One 'Download' button for the raw MIME, one for the attachment.
+    const downloadButtons = Array.from(container.querySelectorAll('button')).filter(
+      (node) => node.textContent === 'Download',
+    );
+    expect(downloadButtons.length).toBe(2);
+    expect(
+      container.querySelector('button[aria-label="Download report.pdf"]'),
+    ).not.toBeNull();
+  });
+
+  it('downloads an attachment via downloadBinary and an object URL', async () => {
+    await settle();
+
+    click(container.querySelector('button[aria-label="Download report.pdf"]')!);
+    await settle();
+
+    expect(getJmapSession).toHaveBeenCalledTimes(1);
+    expect(resolveAccountId).toHaveBeenCalledTimes(1);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(downloadBinary).toHaveBeenCalledWith(
+      'alice',
+      'blob-1',
+      'report.pdf',
+      { type: 'application/pdf' },
+      { headers: { Authorization: 'Bearer access-token' } },
+    );
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const blob = createObjectURL.mock.calls[0][0] as Blob;
+    await expect(blob.text()).resolves.toBe('attachment bytes');
+    expect(anchorClick).toHaveBeenCalledTimes(1);
   });
 });
 

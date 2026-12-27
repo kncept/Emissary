@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import { parseISO, format } from 'date-fns';
 import { getEmail, getRawEmail, markRead, markFlagged, deleteEmail } from '../api.ts';
+import { downloadBinary } from '../api/generated/jmap.ts';
+import { getJmapSession, resolveAccountId } from '../api/jmap-client.ts';
+import { getToken } from '../api/auth-fetch.ts';
 import { requestEmailRefresh } from '../api/email-checks.ts';
 import { isMailboxRole, mailboxLabel, mailboxPath } from '../mailboxes.ts';
-import type { Email, MailboxRole } from '../types.ts';
+import type { Email, MailboxRole, EmailAttachment } from '../types.ts';
 import ConfirmDialog from './ConfirmDialog.tsx';
 import { createEmailHtmlDocument, MAILTO_MESSAGE_TYPE } from '../sanitize.ts';
 import { parseMailtoUrl, mailtoToComposeQuery } from '../mailto.ts';
@@ -24,6 +27,14 @@ function downloadRawMime(raw: string, id: string): void {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function formatSize(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
 }
 
 export default function EmailView() {
@@ -193,6 +204,40 @@ export default function EmailView() {
     if (raw) downloadRawMime(raw, email!.id);
   };
 
+  // Downloads a single attachment through the JMAP binary download route,
+  // attaching the current access token so the authenticated download route
+  // is authorised, then saves it as a file via a temporary object URL.
+  const handleDownloadAttachment = async (attachment: EmailAttachment) => {
+    setError('');
+    try {
+      const session = await getJmapSession();
+      const accountId = await resolveAccountId(session);
+      const token = getToken();
+      const res = await downloadBinary(
+        accountId,
+        attachment.blobId,
+        attachment.name,
+        { type: attachment.type },
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+      );
+      if (res.status !== 200 || !res.data) {
+        setError('Failed to download attachment');
+        return;
+      }
+      const blob = res.data as Blob;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = attachment.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError('Failed to download attachment');
+    }
+  };
+
   const formatDate = (dateStr: string) => {
     try {
       return format(parseISO(dateStr), 'PPpp');
@@ -219,6 +264,8 @@ export default function EmailView() {
       </div>
     );
   }
+
+  const attachments = email.attachments ?? [];
 
   return (
     <article className="email-view">
@@ -292,6 +339,26 @@ export default function EmailView() {
           <pre>{email.body}</pre>
         )}
       </div>
+      {attachments.length > 0 && (
+        <div className="email-attachments">
+          <h3>Attachments</h3>
+          {attachments.map((attachment) => (
+            <div key={attachment.blobId} className="email-attachment-row">
+              <span className="email-attachment-name">{attachment.name}</span>
+              <span className="email-attachment-type">{attachment.type}</span>
+              <span className="email-attachment-size">{formatSize(attachment.size)}</span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                aria-label={`Download ${attachment.name}`}
+                onClick={() => void handleDownloadAttachment(attachment)}
+              >
+                Download
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <ConfirmDialog
         open={confirmDelete}
         title="Delete email"

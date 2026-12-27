@@ -8,7 +8,7 @@ import type {
   VacationResponseUpdate,
 } from './generated/schemas/jmap';
 import { htmlToText } from '../html.ts';
-import type { MailboxRole, SendEmailRequest } from '../types.ts';
+import type { MailboxRole, SendEmailRequest, EmailAttachment } from '../types.ts';
 import { authenticatedFetch, getSessionIdentity } from './auth-fetch.ts';
 import { recordEmailCheck } from './email-checks.ts';
 
@@ -81,7 +81,7 @@ async function fetchJmapSession(): Promise<Session> {
   return response.json();
 }
 
-async function getJmapSession(): Promise<Session> {
+export async function getJmapSession(): Promise<Session> {
   const identity = getSessionIdentity();
   const cacheKey = identity || 'anonymous';
   let promise = sessionCache.get(cacheKey);
@@ -121,7 +121,7 @@ async function accountIDForEmail(email: string): Promise<string> {
 // An administrator masquerading as another user targets that account for every
 // method call, regardless of the Session's personal primary account. The UI
 // stores the masquerade target's email, so convert it to the opaque JMAP id.
-async function resolveAccountId(session: Session): Promise<string> {
+export async function resolveAccountId(session: Session): Promise<string> {
   const masqueradeAs = window.localStorage.getItem(MASQUERADE_AS_KEY);
   if (masqueradeAs) return accountIDForEmail(masqueradeAs);
   return getAccountId(session);
@@ -233,6 +233,8 @@ export interface Email {
   references?: string[];
   /** Reply-To addresses; replies go here when present, otherwise to From. */
   replyTo?: string[];
+  /** Attachments referenced by the email, keyed by blobId. */
+  attachments?: EmailAttachment[];
 }
 
 function convertJmapEmail(jmapEmail: Record<string, unknown>): Email {
@@ -256,6 +258,13 @@ function convertJmapEmail(jmapEmail: Record<string, unknown>): Email {
       replyToArray && replyToArray.length > 0
         ? replyToArray.map((address) => address.email)
         : undefined,
+    attachments: (jmapEmail.attachments as Array<{ blobId?: string; name?: string; type?: string; size?: number }> | undefined)
+      ?.map((a) => ({
+        blobId: a.blobId || '',
+        name: a.name || '',
+        type: a.type || '',
+        size: a.size ?? 0,
+      })),
   };
 }
 
@@ -340,6 +349,8 @@ export async function getEmail(id: string): Promise<Email> {
           'textBody',
           'htmlBody',
           'bodyValues',
+          'attachments',
+          'bodyStructure',
         ],
         fetchTextBodyValues: true,
         fetchHTMLBodyValues: true,
