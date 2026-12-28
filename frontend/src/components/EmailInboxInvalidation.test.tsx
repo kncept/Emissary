@@ -149,6 +149,27 @@ describe('inbox invalidation after EmailView mutations (F-H1)', () => {
             sessionState: '1',
           });
         }
+        if (request.methodCalls?.some((call) => call[0] === 'Email/set')) {
+          // Mark read/flag/delete: apply the change and report success.
+          const calls = request.methodCalls as Array<[string, Record<string, unknown>, string]>;
+          const setCall = calls.find((call) => call[0] === 'Email/set');
+          const args = setCall?.[1] as Record<string, unknown> | undefined;
+          const update = args?.update as Record<string, unknown> | undefined;
+          const destroy = args?.destroy as string[] | undefined;
+          const updated: Record<string, unknown> = {};
+          if (update) {
+            for (const id of Object.keys(update)) updated[id] = {};
+          }
+          if (destroy) {
+            for (const id of destroy) updated[id] = {};
+          }
+          return createMockResponse({
+            methodResponses: [
+              ['Email/set', { accountId: 'acct_user', state: '1', updated, notUpdated: {} }, 'set1'],
+            ],
+            sessionState: '1',
+          });
+        }
         // Email list query
         return createMockResponse({
           methodResponses: [
@@ -181,38 +202,66 @@ describe('inbox invalidation after EmailView mutations (F-H1)', () => {
     vi.useRealTimers();
   });
 
-  it('invalidates inbox cache after marking email read in EmailView', async () => {
+  it('shows the email as read when coming back from EmailView', async () => {
     await mountApp();
-    const initialApiCalls = apiCallCount();
 
-    // Click on email to navigate to EmailView
+    // Click on email to navigate to EmailView; opening auto-marks it read
+    // and writes that status to just this email's cache entry.
     await clickEmailLink('e1');
+    const markButton = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Mark')
+    );
+    expect(markButton?.textContent).toBe('Mark Unread');
 
-    // Mark as read
-    await clickButtonByText('Mark Read');
+    const callsAfterOpen = apiCallCount();
 
-    // Click Back to return to inbox
+    // Click Back: the list restores from cache, so that one row reads as
+    // read with no extra whole-list fetch.
     await clickBackLink();
 
-    // Should have made an additional API call to refresh the inbox
-    expect(apiCallCount()).toBeGreaterThan(initialApiCalls);
+    const row = container.querySelector('.email-row')!;
+    expect(row.classList.contains('read')).toBe(true);
+    expect(row.classList.contains('unread')).toBe(false);
+    // Efficient: coming back did not refetch the whole list.
+    expect(apiCallCount()).toBe(callsAfterOpen);
   });
 
-  it('invalidates inbox cache after flagging email in EmailView', async () => {
+  it('shows the email as unread when toggled unread before coming back', async () => {
     await mountApp();
-    const initialApiCalls = apiCallCount();
 
     // Click on email to navigate to EmailView
     await clickEmailLink('e1');
 
-    // Flag the email
-    await clickButtonByText('Flag');
+    // Toggle the open email back to unread; only this email's cache entry
+    // is updated.
+    await clickButtonByText('Mark Unread');
+    const callsAfterToggle = apiCallCount();
 
     // Click Back to return to inbox
     await clickBackLink();
 
-    // Should have made an additional API call to refresh the inbox
-    expect(apiCallCount()).toBeGreaterThan(initialApiCalls);
+    const row = container.querySelector('.email-row')!;
+    expect(row.classList.contains('unread')).toBe(true);
+    expect(row.classList.contains('read')).toBe(false);
+    expect(apiCallCount()).toBe(callsAfterToggle);
+  });
+
+  it('shows the email as flagged when coming back from EmailView', async () => {
+    await mountApp();
+
+    // Click on email to navigate to EmailView
+    await clickEmailLink('e1');
+
+    // Flag the email; only this email's cache entry is updated.
+    await clickButtonByText('Flag');
+    const callsAfterFlag = apiCallCount();
+
+    // Click Back to return to inbox
+    await clickBackLink();
+
+    const row = container.querySelector('.email-row')!;
+    expect(row.classList.contains('flagged')).toBe(true);
+    expect(apiCallCount()).toBe(callsAfterFlag);
   });
 
   it('invalidates inbox cache after deleting email in EmailView', async () => {

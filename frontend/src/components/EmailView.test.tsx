@@ -6,7 +6,7 @@ import { getEmail, getRawEmail, markRead } from '../api.ts';
 import { downloadBinary } from '../api/generated/jmap.ts';
 import { getJmapSession, resolveAccountId } from '../api/jmap-client.ts';
 import { getToken } from '../api/auth-fetch.ts';
-import { requestEmailRefresh } from '../api/email-checks.ts';
+import { updateCachedEmail } from '../email-list-cache.ts';
 import type { MailboxRole } from '../types.ts';
 import EmailView from './EmailView.tsx';
 
@@ -32,6 +32,10 @@ vi.mock('../api.ts', () => ({
 
 vi.mock('../api/email-checks.ts', () => ({
   requestEmailRefresh: vi.fn(),
+}));
+
+vi.mock('../email-list-cache.ts', () => ({
+  updateCachedEmail: vi.fn(),
 }));
 
 vi.mock('../api/generated/jmap.ts', () => ({
@@ -104,12 +108,14 @@ describe('EmailView mark as read on open', () => {
 
     expect(markRead).toHaveBeenCalledWith(emailID, true);
     expect(markRead).toHaveBeenCalledTimes(1);
-    expect(requestEmailRefresh).toHaveBeenCalledWith('inbox');
+    // Only that one email's cache entry is refreshed; no whole-list request.
+    expect(updateCachedEmail).toHaveBeenCalledWith('inbox', emailID, { read: true });
+    expect(updateCachedEmail).toHaveBeenCalledTimes(1);
   });
 
   it('does not call markRead for an already read email', async () => {
     vi.mocked(markRead).mockClear();
-    vi.mocked(requestEmailRefresh).mockClear();
+    vi.mocked(updateCachedEmail).mockClear();
     vi.mocked(getEmail).mockResolvedValueOnce({
       id: emailID,
       from: 'alice@example.com',
@@ -124,7 +130,7 @@ describe('EmailView mark as read on open', () => {
     await settle();
 
     expect(markRead).not.toHaveBeenCalled();
-    expect(requestEmailRefresh).not.toHaveBeenCalled();
+    expect(updateCachedEmail).not.toHaveBeenCalled();
   });
 });
 
