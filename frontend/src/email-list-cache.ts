@@ -20,6 +20,28 @@ export function invalidateEmailListCache(role: MailboxRole): void {
   cachedEmails.delete(role);
 }
 
+// Update a single message inside a folder's cached list (for example its
+// read or flagged status after it was opened in EmailView). No-op when the
+// folder has no cached list or the id is not in it, so callers don't need to
+// check first. Keeps the returned-from-cache list fresh without refetching.
+export function updateCachedEmail(
+  role: MailboxRole = 'inbox',
+  id: string,
+  changes: Partial<Email>,
+): void {
+  const current = cachedEmails.get(role);
+  if (!current) return;
+  let updated = false;
+  const next = current.map((email) => {
+    if (email.id === id) {
+      updated = true;
+      return { ...email, ...changes };
+    }
+    return email;
+  });
+  if (updated) cachedEmails.set(role, next);
+}
+
 // Reset every folder (or just one) between independent mounts in tests.
 export function resetEmailListCache(role?: MailboxRole): void {
   if (role) cachedEmails.delete(role);
