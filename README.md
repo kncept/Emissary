@@ -1,12 +1,14 @@
 # Emissary
 
-A minimal email service. It turns AWS SES inbound mail in S3 into a small webmail application with a JMAP API;
-outbound mail goes through SES or directly to recipient MX hosts (`SENDER=mta`). A single Go binary runs as a Lambda, natively, or in a container.
+A lightweight, open-source JMAP email platform.
+A self-hosted email service with a modern webmail interface, a standards-based JMAP API, and pluggable storage and delivery backends.
 
 ## Usage
 
 Emissary provides a lightweight way to read and send mail from an AWS SES S3 setup: SES stores each raw message, a
 consumer delivers a copy into per-user mailboxes, and one Go binary serves the React client and API. See [Architecture](docs/ARCHITECTURE.md#inbound-mail-flow) and [S3](docs/S3.md#bucket-layout).
+
+Outbound mail goes through SES or directly to recipient MX hosts (`SENDER=mta`). A single Go binary runs as a Lambda, natively, or in a container.
 
 ## Deployment Quickstart
 
