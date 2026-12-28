@@ -6,6 +6,7 @@ import { downloadBinary } from '../api/generated/jmap.ts';
 import { getJmapSession, resolveAccountId } from '../api/jmap-client.ts';
 import { getToken } from '../api/auth-fetch.ts';
 import { requestEmailRefresh } from '../api/email-checks.ts';
+import { updateCachedEmail } from '../email-list-cache.ts';
 import { isMailboxRole, mailboxLabel, mailboxPath } from '../mailboxes.ts';
 import type { Email, MailboxRole, EmailAttachment } from '../types.ts';
 import ConfirmDialog from './ConfirmDialog.tsx';
@@ -97,7 +98,10 @@ export default function EmailView() {
             await markRead(data.id, true);
             if (active) {
               setEmail({ ...data, read: true });
-              requestEmailRefresh(mailboxRole);
+              // Refresh just this email's status in the folder cache so it
+              // reads as read when the user comes back, without refetching
+              // the whole list.
+              updateCachedEmail(mailboxRole, data.id, { read: true });
             }
           } catch {
             // Ignore mark-read errors, email still displayed
@@ -146,7 +150,9 @@ export default function EmailView() {
     try {
       await markRead(email.id, read);
       setEmail({ ...email, read });
-      requestEmailRefresh(mailboxRole);
+      // Refresh just this email's status in the folder cache so it stays
+      // fresh when the user comes back, without refetching the whole list.
+      updateCachedEmail(mailboxRole, email.id, { read });
     } catch {
       // Error handling
     }
@@ -157,7 +163,9 @@ export default function EmailView() {
     try {
       await markFlagged(email.id, flagged);
       setEmail({ ...email, flagged });
-      requestEmailRefresh(mailboxRole);
+      // Refresh just this email's status in the folder cache so it stays
+      // fresh when the user comes back, without refetching the whole list.
+      updateCachedEmail(mailboxRole, email.id, { flagged });
     } catch {
       // Error handling
     }
